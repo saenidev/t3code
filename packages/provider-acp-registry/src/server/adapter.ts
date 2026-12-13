@@ -1,3 +1,4 @@
+import { withUnii } from "./unii.ts";
 import { extractClaudeSubagentUpdate, isClaudeProvisionalSubagentTool } from "./claudeAcp.ts";
 import {
   normalizeDevinSessionUpdate,
@@ -431,7 +432,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   };
   return yield* makeAcpAdapterV2({
     instanceId: options.instanceId,
-    flavor,
+    flavor: withUnii(options.settings, flavor, Effect.as),
     selfInvocation: options.selfInvocation,
     ...(options.continuationRequests === undefined
       ? {}
