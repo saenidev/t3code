@@ -1,3 +1,4 @@
+import { withLocalSvgPreviews } from "../../lib/markdownDocument";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -1627,8 +1628,10 @@ function AssistantMarkdownBlocks(props: {
       }
       if (segment.markdown.trim().length === 0) return null;
       const markdownProps = {
-        markdown: renderCodexInlineDirectivesAsMarkdown(
-          withReferenceDefinitions(segment.markdown, definitions),
+        markdown: withLocalSvgPreviews(
+          renderCodexInlineDirectivesAsMarkdown(
+            withReferenceDefinitions(segment.markdown, definitions),
+          ),
         ),
         skills: props.skills,
         models: props.models,

@@ -176,11 +176,26 @@ export function ProviderInstanceIcon(props: {
   readonly surfaceColor?: string;
   readonly surfaceClassName?: string;
 }) {
+  const { themeAppearance } = useAppearancePreferences();
+  const isUnii =
+    props.provider === "acpRegistry" && /^(unii|uniichat)$/i.test(props.displayName.trim());
   const accentColor = normalizeProviderAccentColor(props.accentColor);
   return (
     <View style={{ position: "relative" }}>
-      <View style={{ opacity: 0.6 }}>
-        <ProviderIcon iconUrl={props.iconUrl} provider={props.provider} size={props.size} />
+      <View style={{ opacity: isUnii ? 1 : 0.6 }}>
+        {isUnii ? (
+          <Svg viewBox="0 0 64 64" width={props.size ?? 16} height={props.size ?? 16}>
+            <Path
+              d="M6 17v18c0 25 26 25 26 0v-6c0-25 26-25 26 0v18"
+              stroke={themeAppearance === "dark" ? "#fff" : "#000"}
+              fill="none"
+              strokeWidth={10}
+              strokeLinecap="round"
+            />
+          </Svg>
+        ) : (
+          <ProviderIcon iconUrl={props.iconUrl} provider={props.provider} size={props.size} />
+        )}
       </View>
       {props.showBadge ? (
         // An absolute badge alone is capped at icon width and clips initials.

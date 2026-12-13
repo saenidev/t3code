@@ -273,7 +273,9 @@ function ThreadMarkdownSvg(props: { readonly ast: JsxAST | null }) {
   return props.ast === null ? (
     <ThreadMarkdownImageLoading />
   ) : (
-    <SvgAst ast={props.ast} override={{ width: "100%", height: "100%", accessible: false }} />
+    <View style={{ width: "100%", height: "100%", backgroundColor: "#aaa" }}>
+      <SvgAst ast={props.ast} override={{ width: "100%", height: "100%", accessible: false }} />
+    </View>
   );
 }
 

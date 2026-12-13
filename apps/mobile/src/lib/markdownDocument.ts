@@ -780,3 +780,54 @@ export function markdownWithTextDirection(markdown: string): string {
   }
   return applyMarkdownEdits(markdown, edits);
 }
+
+// Native image slots require a whole paragraph. Keep the original file link
+// under each image and leave mixed data tables and code samples intact.
+export function withLocalSvgPreviews(markdown: string): string {
+  if (!/\.svg/i.test(markdown) || !markdown.includes("](")) return markdown;
+  const [, source] = splitLeadingBom(markdown);
+  const root = parse(markdown);
+  const seen = new Set<string>();
+  const edits: MarkdownEdit[] = [];
+  function collect(node: MarkdownNode) {
+    if (node.type === "image") seen.add(node.url);
+    if ("children" in node) node.children.forEach(collect);
+  }
+  collect(root);
+  function card(node: MarkdownNode): string | null {
+    if (node.type !== "link" || node.children.some(isImage)) return null;
+    const target = parseMarkdownFileLink(node.url);
+    if (
+      !target ||
+      target.line !== undefined ||
+      !/\.svg$/i.test(target.path) ||
+      !target.path.startsWith("/") ||
+      seen.has(node.url) ||
+      !node.position
+    )
+      return null;
+    const original = source.slice(node.position.start.offset, node.position.end.offset);
+    return "![](" + markdownDestination(node.url) + ")\n\n" + original;
+  }
+  for (const block of root.children) {
+    const start = block.position?.start.offset;
+    const end = block.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    if (block.type === "paragraph" && block.children.length === 1) {
+      const first = block.children[0]!;
+      const content = card(
+        first.type === "strong" && first.children.length === 1 ? first.children[0]! : first,
+      );
+      if (content) edits.push({ start, end, content });
+    } else if (block.type === "table") {
+      const cards = block.children
+        .slice(1)
+        .flatMap((row) =>
+          row.children.map((cell) => (cell.children.length === 1 ? card(cell.children[0]!) : null)),
+        );
+      if (cards.length && cards.every((value) => value !== null))
+        edits.push({ start, end, content: cards.join("\n\n") });
+    }
+  }
+  return applyMarkdownEdits(markdown, edits);
+}

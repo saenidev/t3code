@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import { markdownForNativeRendering } from "./markdownDocument";
+import { markdownForNativeRendering, withLocalSvgPreviews } from "./markdownDocument";
 const render = (markdown: string) =>
   markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
 
@@ -25,4 +25,25 @@ describe("bare URLs next to CJK text", () => {
       expect(render(markdown)).toBe(markdown);
     },
   );
+});
+
+describe("local SVG artwork in chat", () => {
+  const a = "[Icon](/Users/a/My%20Logos/icon.svg)";
+  const b = "[Logo](/Users/a/logo.SVG)";
+  it("expands standalone and table links while preserving originals", () => {
+    const result = withLocalSvgPreviews("| Icon | Logo |\n|---|---|\n|" + a + "|" + b + "|");
+    expect(result.match(/!\[\]/g)).toHaveLength(2);
+    expect(result).toContain(a);
+    expect(result).toContain(b);
+    expect(withLocalSvgPreviews(result)).toBe(result);
+    expect(withLocalSvgPreviews("**" + a + "**")).toContain("![]");
+  });
+  it.each([
+    "!" + a,
+    "!" + a + "\n\n" + a,
+    "[External](https://example.com/a.svg)",
+    "[line](/a.svg:2)",
+    "~~~\n" + a + "\n~~~",
+    "|Icon|Size|\n|---|---|\n|" + a + "|12|",
+  ])("preserves %s", (s) => expect(withLocalSvgPreviews(s)).toBe(s));
 });
