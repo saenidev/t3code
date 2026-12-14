@@ -38,10 +38,7 @@ export function withUnii(
         ? { ...tool, title: tool.data.title }
         : tool,
     backgroundTasksEndWithProcess: true,
-    enablePostSettleContinuation: true,
-    // A command can finish after a failed prompt. Its buffered update gets
-    // a continuation with no ACP prompt response, so let T3 close it on idle.
-    deferFinalizeForBackgroundWork: true,
+    retainCommandsOnPromptError: true,
     steering: {
       send: (runtime, sessionId, message, images) =>
         runtime.request("_session/steer", { sessionId, message, images }).pipe(as(undefined)),

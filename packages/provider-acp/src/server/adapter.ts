@@ -775,6 +775,8 @@ export interface AcpAdapterV2Flavor {
   readonly isCancelledToolCall?: (payload: unknown) => boolean;
   readonly extractProposedPlanMarkdown?: (toolCall: AcpToolCallState) => string | undefined;
   readonly extractBackgroundTaskId?: (toolCall: AcpToolCallState) => string | undefined;
+  /** Keep approved background commands attached to failed prompt rows. */
+  readonly retainCommandsOnPromptError?: true;
   /** Distinguishes commands from monitors when lifecycle notifications omit their kind. */
   readonly isBackgroundCommandTool?: (toolCall: AcpToolCallState) => boolean;
   readonly extractBackgroundToolMutation?: (text: string) => ReadonlyArray<{
@@ -7459,6 +7461,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             (turn) => turn.tools.get(update.toolCallId)?.backgroundCommandTaskId !== undefined,
           );
           if (owner === undefined) return false;
+          if (flavor.retainCommandsOnPromptError) {
+            const status = owner.tools.get(update.toolCallId)?.status;
+            if (status === "completed" || status === "failed") return true;
+          }
           for (const event of parseSessionUpdateEvent(notification).events) {
             if (event._tag === "ToolCallUpdated") yield* emitTool(owner, event.toolCall);
           }
@@ -10853,6 +10859,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
         });
         const quarantineStoppedRun = Effect.fnUntraced(function* () {
+          if (flavor.retainCommandsOnPromptError) yield* endReleasedTools("interrupted");
           yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
@@ -12077,7 +12084,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // never pending ones; any other failure means its process or pipe is gone.
                   const agentAnswered =
                     Result.isSuccess(error) && error.success._tag === "AcpRequestError";
-                  if (!interrupted) {
+                  // The provider replied, so its independent jobs can still emit updates.
+                  // Keep their original rows even when the next user turn starts.
+                  let keepCommands = false;
+                  if (!interrupted && agentAnswered && flavor.retainCommandsOnPromptError) {
+                    context.promptSettled = true;
+                    for (const tool of context.tools.values()) {
+                      if (tool.backgroundCommandTaskId && tool.status === "inProgress") {
+                        keepCommands = true;
+                      } else if (tool.status !== "completed" && tool.status !== "failed") {
+                        yield* emitTool(context, { ...tool, status: "failed" });
+                      }
+                    }
+                    if (context.backgroundCommands.size > 0)
+                      yield* detachBackgroundCommands(context);
+                  } else if (!interrupted) {
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,
                     });
@@ -12094,6 +12115,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         cause: failure,
                         class: "provider_error",
                       }),
+                    { childTurnsContinue: keepCommands },
                   ).pipe(
                     Effect.andThen(
                       Effect.logWarning("orchestration-v2.acp-prompt-failed", {
@@ -12989,6 +13011,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const sessionHasPendingBackgroundWork = Effect.gen(function* () {
           if (pendingWirePrompts.size > 0) return true;
+          // Standalone command tracking never requests a synthetic provider turn.
+          if (flavor.retainCommandsOnPromptError) {
+            return (yield* Ref.get(runningBackgroundTaskIds)).size > 0;
+          }
           if (!postSettleContinuationEnabled && !followsAgentWorkState) return false;
           const rootSessionId = yield* Ref.get(activeSessionId);
           if (
