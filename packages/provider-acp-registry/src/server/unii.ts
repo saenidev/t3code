@@ -1,4 +1,4 @@
-import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import type { AcpAdapterFlavor } from "@t3tools/provider-acp/server/adapter";
 import type * as Effect from "effect/Effect";
 import type { AcpRegistrySettings } from "../settings.ts";
 
@@ -6,9 +6,9 @@ import type { AcpRegistrySettings } from "../settings.ts";
 // this same function at the registry call site in the official desktop server.
 export function withUnii(
   settings: AcpRegistrySettings,
-  flavor: AcpAdapterV2Flavor,
+  flavor: AcpAdapterFlavor,
   as: typeof Effect.as,
-): AcpAdapterV2Flavor {
+): AcpAdapterFlavor {
   if (
     settings.source !== "local" ||
     !/^uniichat-acp(\.exe|\.cmd)?$/i.test(settings.commandPath.split(/[\\/]/).pop() ?? "")
