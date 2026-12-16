@@ -1,0 +1,92 @@
+name: Check and merge upstream into a Unii branch
+on:
+  workflow_call:
+    inputs:
+      branch:
+        type: string
+        required: true
+      upstream:
+        type: string
+        required: true
+
+permissions: {}
+env:
+  BRANCH: ${{ inputs.branch }}
+  UPSTREAM: ${{ inputs.upstream }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.merge.outputs.base }}
+      tree: ${{ steps.merge.outputs.tree }}
+    steps:
+      - name: Skip branches already up to date
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)
+          ahead=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$UPSTREAM?per_page=1" --jq .ahead_by)
+          echo "ahead=$ahead" >> "$GITHUB_OUTPUT"
+      - name: Prepare the merge without push credentials
+        if: steps.compare.outputs.ahead != '0'
+        id: merge
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --filter=blob:none origin "refs/heads/$BRANCH:refs/remotes/origin/fork" "$UPSTREAM"
+          base=$(git rev-parse refs/remotes/origin/fork)
+          if git merge-base --is-ancestor "$UPSTREAM" "$base"; then
+            echo "$BRANCH already contains $UPSTREAM"
+            exit 0
+          fi
+          tree=$(git merge-tree --write-tree "$base" "$UPSTREAM")
+          git diff --check "$UPSTREAM" "$tree"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          # check:changed uses the merge base. Point HEAD at the tested tree.
+          commit=$(git -c user.name=CI -c user.email=ci@example.invalid commit-tree "$tree" -p "$base" -p "$UPSTREAM" -m 'Test merge')
+          git checkout -q --detach "$commit"
+      - name: Install dependencies
+        if: steps.merge.outputs.tree
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+      - name: Check fork changes, steering, tracked jobs and previews
+        if: steps.merge.outputs.tree
+        run: |
+          vp run check:changed "$UPSTREAM" --compact
+          vp test run apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapter.test.ts apps/mobile/src/lib/markdownDocument.test.ts
+
+  publish:
+    needs: check
+    if: needs.check.outputs.tree != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Reproduce the tested tree without running any checkout code
+        env:
+          BASE: ${{ needs.check.outputs.base }}
+          EXPECTED: ${{ needs.check.outputs.tree }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $BRANCH == jun/unii-release || $BRANCH == jun/unii-mobile ]]
+          git init -q
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --filter=blob:none origin "refs/heads/$BRANCH:refs/remotes/origin/fork" "$UPSTREAM"
+          test "$(git rev-parse refs/remotes/origin/fork)" = "$BASE"
+          tree=$(git merge-tree --write-tree "$BASE" "$UPSTREAM")
+          test "$tree" = "$EXPECTED"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(git commit-tree "$tree" -p "$BASE" -p "$UPSTREAM" -m "Merge upstream main into $BRANCH")
+          gh auth setup-git
+          git push origin "$commit:refs/heads/$BRANCH"

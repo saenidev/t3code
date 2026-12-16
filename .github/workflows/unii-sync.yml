@@ -1,0 +1,46 @@
+name: Sync Unii fork
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+concurrency: unii-sync
+
+jobs:
+  mirror:
+    if: github.repository == 'saenidev/t3code' && github.ref == 'refs/heads/jun/unii-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      upstream: ${{ steps.sync.outputs.upstream }}
+    steps:
+      - name: Fast-forward the upstream mirror
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          old=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          head=$(gh api repos/pingdotgg/t3code/git/ref/heads/main --jq .object.sha)
+          if [[ $old != "$head" ]]; then
+            # A normal ref update refuses divergence and never rewrites local commits.
+            gh api -X PATCH "$repo/git/refs/heads/main" -f sha="$head" -F force=false
+          fi
+          echo "upstream=$head" >> "$GITHUB_OUTPUT"
+
+  integrate:
+    needs: mirror
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [jun/unii-release, jun/unii-mobile]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/unii-integrate.yml
+    with:
+      branch: ${{ matrix.branch }}
+      upstream: ${{ needs.mirror.outputs.upstream }}
