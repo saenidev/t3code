@@ -6,7 +6,15 @@
 
 <h1 align="center">T3 Code</h1>
 
-<p align="center">The open-source control plane for coding agents.</p>
+<p align="center"><strong>Unii integration for T3 Code</strong></p>
+
+This is [saenidev’s fork](https://github.com/saenidev/t3code) of [T3 Code](https://github.com/pingdotgg/t3code). I use it with [Unii](https://github.com/saenidev/Unii) to keep one conversation across models, steer a running turn and follow long commands from another device.
+
+**[Set up Unii](./docs/user/unii.md)** · [Desktop integration](https://github.com/saenidev/t3code/tree/jun/unii-release) · [Mobile SVG previews](https://github.com/saenidev/t3code/tree/jun/unii-mobile)
+
+This branch adds live steering and tracked commands for the local `uniichat-acp` provider. The mobile UI changes live on `jun/unii-mobile`.
+
+The download links below go to official upstream releases. Build the corresponding fork branch to use its changes.
 
 <p align="center">
   <a href="https://t3.codes/download"><strong>Download</strong></a> ·
