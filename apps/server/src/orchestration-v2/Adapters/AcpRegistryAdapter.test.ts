@@ -417,6 +417,92 @@ const openRegistryHarness = Effect.fn("openRegistryHarness")(function* (
 });
 
 describe("AcpRegistryAdapter", () => {
+  const unii = { source: "local", commandPath: "/opt/unii/uniichat-acp" };
+  it.effect.each(["completed", "failed", "stop"] as const)(
+    "tracks Unii command progress after a reply through %s",
+    (end) =>
+      Effect.gen(function* () {
+        const id = "unii-background:render";
+        const progress = (status: string, text: string) =>
+          u.tool(id, { status, content: [{ type: "content", content: { type: "text", text } }] });
+        const reg = yield* openRegistryHarness({
+          settings: unii,
+          runtime: {
+            initializeResult: defaultAcpInitializeResult(),
+            onPrompt: emitPrompt(
+              u.toolCall(id, {
+                kind: "execute",
+                title: "Render cave",
+                status: "pending",
+                rawInput: { command: "blender -b cave.blend" },
+              }),
+              progress("in_progress", "Frame 1"),
+              u.chunk("Started."),
+            ),
+          },
+        });
+        const turn = yield* reg.thread.startTurn("render");
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "completed");
+        assert.isTrue(yield* reg.harness.session.hasPendingBackgroundWork!);
+        const item = reg.harness.turnItems().find((i) => i.type === "command_execution");
+        if (!item) throw new Error("Missing Unii command");
+        assert.equal(item.status, "running");
+        assert.include(JSON.stringify(item), "Frame 1");
+        assert.include(JSON.stringify(item), "Render cave");
+        if (end === "stop")
+          yield* turn.interrupt({
+            providerTurnId: terminal.providerTurnId,
+            requestRuntimeRestart: true,
+          });
+        else yield* emit(reg.controller(), progress(end, "Frame 2"));
+        const settled = yield* reg.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) =>
+            e.turnItem.id === item.id &&
+            e.turnItem.status === (end === "stop" ? "interrupted" : end),
+        );
+        if (end !== "stop") assert.include(JSON.stringify(settled), "Frame 2");
+        assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+      }).pipe(Effect.provide(layerTest)),
+  );
+  it.effect("steers Unii without interrupting an active read", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const reg = yield* openRegistryHarness({
+        settings: unii,
+        runtime: {
+          initializeResult: defaultAcpInitializeResult(),
+          onPrompt: (_p, _o, ctrl) =>
+            Effect.gen(function* () {
+              yield* emit(ctrl, u.read("read", "file.txt", "in_progress"));
+              yield* Deferred.await(gate);
+              yield* emit(ctrl, u.read("read"), u.chunk("QUARTZ"));
+              return END_TURN;
+            }),
+          onRequest: () => Effect.succeed({ accepted: true }),
+        },
+      });
+      const turn = yield* reg.thread.startTurn("read");
+      yield* reg.harness.awaitEventOf("turn_item.updated", (e) => e.turnItem.status === "running");
+      yield* turn.steer("uppercase");
+      assert.deepEqual(
+        reg
+          .controller()
+          .requests()
+          .filter((r) => r.method === "_session/steer"),
+        [
+          {
+            method: "_session/steer",
+            payload: { sessionId: ROOT, message: "uppercase", images: [] },
+          },
+        ],
+      );
+      yield* Deferred.succeed(gate, undefined);
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.include(reg.harness.assistantText(turn), "QUARTZ");
+    }).pipe(Effect.provide(layerTest)),
+  );
   it.effect.each([
     { commandPath: "/root/.local/bin/agy", offers: 1 },
     { commandPath: "/opt/bin/other-agent", offers: 0 },
