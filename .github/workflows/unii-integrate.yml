@@ -8,6 +8,10 @@ on:
       upstream:
         type: string
         required: true
+    secrets:
+      # Only the publish job reads it. The check job runs upstream's code.
+      push-token:
+        required: true
 
 permissions: {}
 env:
@@ -68,14 +72,12 @@ jobs:
     if: needs.check.outputs.tree != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
     steps:
       - name: Reproduce the tested tree without running any checkout code
         env:
           BASE: ${{ needs.check.outputs.base }}
           EXPECTED: ${{ needs.check.outputs.tree }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.push-token }}
         run: |
           set -euo pipefail
           [[ $BRANCH == jun/unii-release || $BRANCH == jun/unii-mobile ]]

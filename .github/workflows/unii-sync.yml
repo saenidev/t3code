@@ -12,15 +12,14 @@ jobs:
     if: github.repository == 'saenidev/t3code' && github.ref == 'refs/heads/jun/unii-release'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: write
     outputs:
       upstream: ${{ steps.sync.outputs.upstream }}
     steps:
       - name: Fast-forward the upstream mirror
         id: sync
         env:
-          GH_TOKEN: ${{ github.token }}
+          # Upstream edits workflow files, which the built-in token may never push.
+          GH_TOKEN: ${{ secrets.UNII_SYNC_TOKEN }}
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
@@ -39,8 +38,10 @@ jobs:
       matrix:
         branch: [jun/unii-release, jun/unii-mobile]
     permissions:
-      contents: write
+      contents: read
     uses: ./.github/workflows/unii-integrate.yml
     with:
       branch: ${{ matrix.branch }}
       upstream: ${{ needs.mirror.outputs.upstream }}
+    secrets:
+      push-token: ${{ secrets.UNII_SYNC_TOKEN }}
