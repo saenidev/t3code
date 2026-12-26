@@ -790,10 +790,11 @@ export interface AcpAdapterFlavor {
    */
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
   /**
-   * A command that runs on after its turn ends, also when the agent answers the prompt with an
-   * error. Its updates stay on that turn's row and never start another turn.
+   * Commands that run on after their turn ends, also when its prompt failed. Unlike
+   * `toolOutlivesPrompt` they never hold the turn open or start another one: later updates only
+   * land on their original rows, and Stop ends them as interrupted.
    */
-  readonly commandOutlivesTurn?: (toolCall: AcpToolCallState) => boolean;
+  readonly retainCommandsOnPromptError?: (toolCall: AcpToolCallState) => boolean;
   /**
    * Finalize a settled turn held only by running commands once the session has been silent for
    * `timeout`, so a command that never reports back cannot leave the thread in Working forever.
@@ -6829,6 +6830,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           },
         );
 
+        const hasRetainedCommand = (context: ActiveAcpTurn): boolean =>
+          flavor.retainCommandsOnPromptError !== undefined &&
+          [...context.tools.values()].some(
+            (tool) =>
+              context.unawaitedToolCallIds.has(tool.toolCallId) &&
+              toolStatus(tool.status) === "running",
+          );
+
         const hasSurvivingBackgroundWork = (context: ActiveAcpTurn): boolean =>
           [...context.subagents.values()].some((subagent) =>
             acpSubagentStatusBlocksTurnSettlement(subagent.task.status),
@@ -6848,9 +6857,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               : next;
           const toolCall = flavor.normalizeToolCall?.(merged) ?? merged;
           context.tools.set(toolCall.toolCallId, toolCall);
-          if (flavor.commandOutlivesTurn?.(toolCall) === true) {
-            context.unawaitedToolCallIds.add(toolCall.toolCallId);
-          }
           // A failure racing Stop needs the provider's cancellation signal before relabeling it.
           const previousStatus = previous === undefined ? undefined : toolStatus(previous.status);
           if (
@@ -7723,12 +7729,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? active
               : undefined) ?? (yield* Ref.get(detachedUnawaitedTools)).get(update.toolCallId);
           if (owner === undefined) return none;
-          if (flavor.commandOutlivesTurn !== undefined) {
-            // A late update must not reopen a finished command.
+          if (flavor.retainCommandsOnPromptError !== undefined) {
             const status = owner.tools.get(update.toolCallId)?.status;
-            if (status === "completed" || status === "failed") {
-              return { projected: true, detachedAwaitedEnded: false } as const;
-            }
+            if (status === "completed" || status === "failed") return { ...none, projected: true };
           }
           for (const event of parseSessionUpdateEvent(notification).events) {
             if (event._tag === "ToolCallUpdated") yield* emitTool(owner, event.toolCall);
@@ -8154,13 +8157,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return;
           if (yield* projectAgentTerminalUpdate(notification, context)) return;
           if (
-            (context !== null || flavor.commandOutlivesTurn !== undefined) &&
+            (context !== null || flavor.retainCommandsOnPromptError !== undefined) &&
             (yield* projectDetachedUnawaitedTool(notification, context)).projected
           ) {
             // Mid-finalize, bufferPostSettleWake cannot see this completion; offer its wake here.
             if (
-              flavor.commandOutlivesTurn === undefined &&
-              context?.finalized === true &&
+              context?.finalized &&
               context.finalizedStatus === "completed" &&
               postSettleContinuationEnabled &&
               acpPostSettleContinuationOfferEvidence(notification, flavor)
@@ -10895,15 +10897,31 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const terminalizeOpenForegroundTools = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           status: "completed" | "failed" = "completed",
-          options?: { readonly unstartedOnly?: boolean },
+          options?: { readonly unstartedOnly?: boolean; readonly agentRuns?: boolean },
         ) {
+          const retains = status === "completed" || options?.agentRuns === true;
+          if (retains && flavor.retainCommandsOnPromptError !== undefined) {
+            for (const tool of context.tools.values()) {
+              // A failed prompt keeps only commands that started. Ended ones stay tracked, so a
+              // late update cannot add them to the next turn.
+              if (status === "failed" && tool.status === "pending") continue;
+              if (flavor.retainCommandsOnPromptError(tool))
+                context.unawaitedToolCallIds.add(tool.toolCallId);
+            }
+            if (status === "failed") yield* detachUnawaitedTools(context);
+          }
+          const retained = retains && hasRetainedCommand(context);
           for (const tool of context.tools.values()) {
-            if (status === "completed" && context.unawaitedToolCallIds.has(tool.toolCallId)) {
+            if (
+              (status === "completed" || retained) &&
+              context.unawaitedToolCallIds.has(tool.toolCallId)
+            ) {
               continue;
             }
             if (!acpCompletedTurnShouldTerminalizeTool(tool, { ...flavor, extractSubagentUpdate }))
               continue;
-            if (options?.unstartedOnly === true && tool.status !== "pending") continue;
+            // A run that keeps reading for retained commands would leave other tools running.
+            if (options?.unstartedOnly === true && !retained && tool.status !== "pending") continue;
             yield* emitTool(context, tool, status);
           }
         });
@@ -10934,8 +10952,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           );
         });
         const quarantineStoppedRun = Effect.fnUntraced(function* () {
-          // Updates are dropped from here on, so nothing else would end these rows.
-          if (flavor.commandOutlivesTurn !== undefined) yield* endReleasedTools("interrupted");
+          if (flavor.retainCommandsOnPromptError !== undefined)
+            yield* endReleasedTools("interrupted");
           yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
@@ -11023,8 +11041,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             readonly childTurnsContinue?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
             readonly keepsBackgroundWork?: boolean;
-            /** The failed turn's `commandOutlivesTurn` commands still run. */
-            readonly keepsCommands?: boolean;
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
@@ -11252,7 +11268,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const childTurnsContinue =
             settledStatus === "failed" &&
             (options?.childTurnsContinue === true ||
-              options?.keepsCommands === true ||
+              hasRetainedCommand(context) ||
               (followsAgentWorkState &&
                 rootSessionId !== null &&
                 hasWorkingDescendant(rootSessionId)));
@@ -11317,12 +11333,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (terminal.exitStatus !== undefined) releaseAgentTerminalOutput(terminalKey);
           }
           yield* reportRuntimeGone;
-          if (
-            (settledStatus === "completed" ||
-              keepsHeldWork ||
-              (settledStatus === "failed" && options?.keepsCommands === true)) &&
-            !directStopQuarantine
-          ) {
+          if ((settledStatus === "completed" || keepsHeldWork) && !directStopQuarantine) {
             yield* detachUnawaitedTools(context);
           }
           steerInjections.clear();
@@ -12371,7 +12382,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     context.promptSettledStatus = status;
                   }
                   if (failure !== undefined) {
-                    yield* terminalizeOpenForegroundTools(context, "failed");
+                    yield* terminalizeOpenForegroundTools(context, "failed", {
+                      agentRuns: hiddenFailure === undefined,
+                    });
                     // Unlike an RPC failure, the agent survives an idle error, so its
                     // background tools and subagents keep reporting to this run.
                     yield* finalizeTurn(context, "failed", failure, {
@@ -12474,21 +12487,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   // never pending ones; any other failure means its process or pipe is gone.
                   const agentAnswered =
                     Result.isSuccess(error) && error.success._tag === "AcpRequestError";
-                  let keepsCommands = false;
                   if (!interrupted) {
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,
+                      agentRuns: agentAnswered,
                     });
-                    if (agentAnswered && flavor.commandOutlivesTurn !== undefined) {
-                      for (const toolCallId of context.unawaitedToolCallIds) {
-                        const status = toolStatus(context.tools.get(toolCallId)?.status);
-                        if (status === "running") keepsCommands = true;
-                        // Its row just failed, so it must not count as pending work.
-                        else if (status === "pending") {
-                          context.unawaitedToolCallIds.delete(toolCallId);
-                        }
-                      }
-                    }
                     if (!agentAnswered) {
                       yield* terminalizeOpenSubagents(context, "failed");
                       yield* clearTerminatedBackgroundWork();
@@ -12502,7 +12505,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         cause: failure,
                         class: "provider_error",
                       }),
-                    { keepsCommands },
                   ).pipe(
                     Effect.andThen(
                       Effect.logWarning("orchestration-v2.acp-prompt-failed", {
@@ -13469,6 +13471,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ) {
             return true;
           }
+          if (flavor.retainCommandsOnPromptError !== undefined)
+            return yield* hasRunningDetachedOutlivingCommands(yield* Ref.get(activeSessionId));
           if (!postSettleContinuationEnabled && !followsAgentWorkState) return false;
           const rootSessionId = yield* Ref.get(activeSessionId);
           // Stop and idle release both read this; a settled goal still waits on this process.

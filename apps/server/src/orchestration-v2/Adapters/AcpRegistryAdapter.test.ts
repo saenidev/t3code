@@ -458,25 +458,73 @@ describe("AcpRegistryAdapter", () => {
             e.turnItem.id === item.id &&
             e.turnItem.status === (end === "stop" ? "interrupted" : end),
         );
-        if (end !== "stop") assert.include(JSON.stringify(settled), "Frame 2");
-        assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
         if (end !== "stop") {
+          assert.include(JSON.stringify(settled), "Frame 2");
           yield* emit(reg.controller(), progress("in_progress", "Frame 3"));
-          yield* reg.awaitMarker("late update received");
-          assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
-          const row = reg.harness.turnItems().find((i) => i.id === item.id);
-          assert.equal(row?.status, end);
-          assert.notInclude(JSON.stringify(row), "Frame 3");
+          yield* reg.awaitMarker("late after the reply");
+          assert.notInclude(JSON.stringify(reg.harness.events()), "Frame 3");
         }
-        assert.lengthOf(reg.offers, 0);
+        assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+        assert.isEmpty(reg.offers);
       }).pipe(Effect.provide(layerTest)),
   );
-  it.effect.each(["completed", "stop"] as const)(
-    "keeps a Unii command on its failed turn's row through %s",
-    (end) =>
+  it.effect.each(["rpc error", "refusal"] as const)(
+    "ignores a Unii command that ended before its turn failed (%s)",
+    (failure) =>
       Effect.gen(function* () {
-        const [running, queued] = ["unii-background:render", "unii-background:queued"];
-        const next = yield* Deferred.make<void>();
+        const AcpErrors = yield* Effect.promise(() => import("effect-acp/errors"));
+        const id = "unii-background:build";
+        const progress = (status: string, text: string) =>
+          u.tool(id, { status, content: [{ type: "content", content: { type: "text", text } }] });
+        const reg = yield* openRegistryHarness({
+          settings: unii,
+          runtime: {
+            initializeResult: defaultAcpInitializeResult(),
+            onPrompt: (_p, _o, ctrl) =>
+              Effect.gen(function* () {
+                yield* emit(
+                  ctrl,
+                  u.toolCall(id, {
+                    kind: "execute",
+                    title: "Build",
+                    status: "in_progress",
+                    rawInput: { command: "make" },
+                  }),
+                  progress("completed", "Step 1"),
+                );
+                if (failure === "refusal") return { stopReason: "refusal" as const };
+                return yield* AcpErrors.AcpRequestError.internalError("model failed");
+              }),
+          },
+        });
+        const { terminal } = yield* reg.thread.turn("build");
+        assert.equal(terminal.status, "failed");
+        assert.notProperty(terminal, "childTurnsContinue");
+        yield* emit(
+          reg.controller(),
+          progress("in_progress", "Step 2"),
+          progress("completed", "Step 3"),
+        );
+        yield* reg.awaitMarker("late after the failure");
+        assert.notMatch(JSON.stringify(reg.harness.events()), /Step [23]/);
+        assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+        assert.isEmpty(reg.offers);
+      }).pipe(Effect.provide(layerTest)),
+  );
+  it.effect.each([
+    { failure: "rpc error", end: "completed" },
+    { failure: "rpc error", end: "stop" },
+    { failure: "refusal", end: "failed" },
+    { failure: "transport", end: "lost" },
+  ] as const)(
+    "keeps a started Unii command on its failed turn ($failure, $end)",
+    ({ failure, end }) =>
+      Effect.gen(function* () {
+        const AcpErrors = yield* Effect.promise(() => import("effect-acp/errors"));
+        const id = "unii-background:build";
+        const progress = (status: string, text: string) =>
+          u.tool(id, { status, content: [{ type: "content", content: { type: "text", text } }] });
+        const gate = yield* Deferred.make<void>();
         let prompts = 0;
         const reg = yield* openRegistryHarness({
           settings: unii,
@@ -484,53 +532,89 @@ describe("AcpRegistryAdapter", () => {
             initializeResult: defaultAcpInitializeResult(),
             onPrompt: (_p, _o, ctrl) =>
               Effect.gen(function* () {
-                if (++prompts > 1) {
-                  yield* Deferred.await(next);
-                  return END_TURN;
-                }
+                if (++prompts > 1) return yield* Deferred.await(gate).pipe(Effect.as(END_TURN));
                 yield* emit(
                   ctrl,
-                  u.toolCall(running, {
+                  u.toolCall(id, {
                     kind: "execute",
-                    title: "Render cave",
-                    status: "in_progress",
+                    title: "Build",
+                    status: "pending",
+                    rawInput: { command: "make" },
                   }),
-                  u.toolCall(queued, { kind: "execute", title: "Queued", status: "pending" }),
+                  progress("in_progress", "Step 1"),
+                  u.toolCall("unii-background:waiting", {
+                    kind: "execute",
+                    title: "Unapproved",
+                    status: "pending",
+                    rawInput: { command: "rm x" },
+                  }),
+                  u.read("read", "file.txt", "in_progress"),
                 );
-                return yield* acpRequestError({ code: -32000, message: "Model overloaded" });
+                if (failure === "refusal") return { stopReason: "refusal" as const };
+                return yield* failure === "transport"
+                  ? new AcpErrors.AcpTransportError({ cause: new Error("gone") })
+                  : AcpErrors.AcpRequestError.internalError("model failed");
               }),
+            onCancel: () => Deferred.succeed(gate, undefined).pipe(Effect.asVoid),
           },
         });
-        const failed = yield* reg.thread.startTurn("render");
-        const terminal = yield* failed.awaitTerminal();
-        assert.equal(terminal.status, "failed");
-        const row = (id: string) =>
-          reg.harness.turnItems().find((i) => i.nativeItemRef?.nativeId === id);
-        assert.equal(row(running)?.status, "running");
-        assert.equal(row(queued)?.status, "failed");
-        assert.isTrue(yield* reg.harness.session.hasPendingBackgroundWork!);
-
-        const later = yield* reg.thread.startTurn("continue");
-        const ending = yield* (
-          end === "stop"
-            ? later.interrupt({ requestRuntimeRestart: true })
-            : emit(reg.controller(), u.tool(running, { status: "completed" }))
-        ).pipe(Effect.forkChild);
-        const settled = yield* reg.harness.awaitEventOf(
-          "turn_item.updated",
-          (e) =>
-            e.turnItem.nativeItemRef?.nativeId === running &&
-            e.turnItem.status === (end === "stop" ? "interrupted" : "completed"),
+        const row = (name: string) =>
+          reg.harness.turnItems().filter((i) => i.nativeItemRef?.nativeId?.endsWith(name));
+        const first = yield* reg.thread.turn("build");
+        assert.equal(first.terminal.status, "failed");
+        assert.deepEqual(
+          row(":waiting").map((i) => i.status),
+          ["failed"],
         );
-        assert.equal(settled.turnItem.providerTurnId, terminal.providerTurnId);
-        yield* Deferred.succeed(next, undefined);
-        yield* Fiber.join(ending);
-        assert.equal(
-          (yield* later.awaitTerminal()).status,
-          end === "stop" ? "interrupted" : "completed",
+        if (end === "lost") {
+          assert.deepEqual(
+            row(id).map((i) => i.status),
+            ["failed"],
+          );
+          assert.deepEqual(
+            row("read").map((i) => i.status),
+            ["failed"],
+          );
+          assert.notProperty(first.terminal, "childTurnsContinue");
+          assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+          return;
+        }
+        assert.propertyVal(first.terminal, "childTurnsContinue", true);
+        assert.deepEqual(
+          row("read").map((i) => i.status),
+          ["failed"],
+        );
+        assert.deepEqual(
+          row(id).map((i) => [i.status, i.runId]),
+          [["running", first.turn.runId]],
+        );
+        assert.isTrue(yield* reg.harness.session.hasPendingBackgroundWork!);
+        yield* emit(reg.controller(), progress("in_progress", "Step 2"));
+        yield* reg.harness.awaitEventOf("turn_item.updated", (e) =>
+          JSON.stringify(e.turnItem).includes("Step 2"),
+        );
+
+        const second = yield* reg.thread.startTurn("meanwhile");
+        if (end === "stop") yield* second.interrupt({ requestRuntimeRestart: true });
+        else {
+          yield* emit(reg.controller(), progress(end, "Step 3"));
+          yield* reg.harness.awaitEventOf("turn_item.updated", (e) =>
+            JSON.stringify(e.turnItem).includes("Step 3"),
+          );
+          yield* emit(reg.controller(), progress("in_progress", "Step 4"));
+          yield* reg.awaitMarker("late with a turn");
+          yield* Deferred.succeed(gate, undefined);
+          assert.equal((yield* second.awaitTerminal()).status, "completed");
+          yield* emit(reg.controller(), progress("in_progress", "Step 5"));
+          yield* reg.awaitMarker("late between turns");
+          assert.notMatch(JSON.stringify(reg.harness.events()), /Step [45]/);
+        }
+        assert.deepEqual(
+          row(id).map((i) => [i.status, i.runId]),
+          [[end === "stop" ? "interrupted" : end, first.turn.runId]],
         );
         assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
-        assert.lengthOf(reg.offers, 0);
+        assert.isEmpty(reg.offers);
       }).pipe(Effect.provide(layerTest)),
   );
   it.effect("steers Unii without interrupting an active read", () =>

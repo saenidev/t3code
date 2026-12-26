@@ -30,13 +30,12 @@ export function withUnii(
       },
     },
     clientCapabilitiesMeta: { ...flavor.clientCapabilitiesMeta, uniiBackgroundCommands: true },
-    commandOutlivesTurn: ({ toolCallId }) => toolCallId.startsWith("unii-background:"),
     normalizeToolCall: (tool) =>
       tool.toolCallId.startsWith("unii-background:") && typeof tool.data.title === "string"
         ? { ...tool, title: tool.data.title }
         : tool,
     backgroundTasksEndWithProcess: true,
-    enablePostSettleContinuation: true,
+    retainCommandsOnPromptError: ({ toolCallId }) => toolCallId.startsWith("unii-background:"),
     steering: {
       send: (runtime, sessionId, message, images) =>
         runtime.request("_session/steer", { sessionId, message, images }).pipe(as(undefined)),
