@@ -30,9 +30,7 @@ export function withUnii(
       },
     },
     clientCapabilitiesMeta: { ...flavor.clientCapabilitiesMeta, uniiBackgroundCommands: true },
-    extractBackgroundTaskId: ({ toolCallId }) =>
-      toolCallId.startsWith("unii-background:") ? toolCallId : undefined,
-    isBackgroundCommandTool: ({ toolCallId }) => toolCallId.startsWith("unii-background:"),
+    commandOutlivesTurn: ({ toolCallId }) => toolCallId.startsWith("unii-background:"),
     normalizeToolCall: (tool) =>
       tool.toolCallId.startsWith("unii-background:") && typeof tool.data.title === "string"
         ? { ...tool, title: tool.data.title }

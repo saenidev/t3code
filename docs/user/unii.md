@@ -6,7 +6,7 @@
 
 1. Use the [desktop integration branch](https://github.com/saenidev/t3code/tree/jun/unii-release) on the Mac that runs the T3 server. The official download links in this repository point to upstream builds.
 2. [Build and install Unii’s Mac launcher](https://github.com/saenidev/Unii/blob/main/T3.md#build-and-install-the-mac-client). To get the absolute command path, run `echo "$HOME/.config/uniichat/uniichat-acp"` on that Mac.
-3. In **Settings → Providers → Add provider → Show more → Local ACP command**, paste the printed path without arguments. Name the provider **Unii**. Keep the executable name `uniichat-acp` so this fork recognizes it.
+3. In **Settings → Providers → Add provider → Set up manually → Run a local command**, paste the printed path without arguments. Name the provider **Unii**. Keep the executable name `uniichat-acp` so this fork recognizes it.
 4. Choose **Unii** and a model in the composer. Send `/unii status` to check the account and `/unii harness status` to check the current mode. From a phone, [connect to the same server](./remote-access.md).
 
 ## Choose where tools run
