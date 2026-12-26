@@ -9,6 +9,8 @@
 3. In **Settings → Providers → Add provider → Show more → Local ACP command**, paste the printed path without arguments. Name the provider **Unii**. Keep the executable name `uniichat-acp` so this fork recognizes it.
 4. Choose **Unii** and a model in the composer. Send `/unii status` to check the account and `/unii harness status` to check the current mode. From a phone, [connect to the same server](./remote-access.md).
 
+Devices you pair with this fork stay signed in until you revoke them in **Settings → Sharing & access**. The 30-day limit in the remote access guide applies to official builds.
+
 ## Choose where tools run
 
 The **Unii · Codex**, **Unii · Claude Code** and **Unii · Antigravity** options affect models selected through Unii. Only the row for the current model’s provider applies. T3’s standalone providers keep their own settings.

@@ -493,7 +493,8 @@ export class SessionStore extends Context.Service<
 >()("t3/auth/SessionStore") {}
 
 const SIGNING_SECRET_NAME = "server-signing-key";
-const DEFAULT_SESSION_TTL = Duration.days(30);
+// Paired device sessions persist until explicitly revoked.
+const DEFAULT_SESSION_TTL = Duration.days(36500);
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
 
 const SessionClaims = Schema.Struct({
@@ -890,9 +891,9 @@ const make = Effect.gen(function* () {
           expirationClaim: claims.exp,
         });
       }
-      // A peer link's session renews while it is used and its token is never
-      // reissued, so the session row holds its deadline, not the token.
-      const rowHoldsDeadline = claims.plk === 1;
+      // Only a renewable session's token is reissued. For every other session, peer
+      // links included, the session row holds the deadline, so it can still be extended.
+      const rowHoldsDeadline = claims.rnw !== 1;
 
       const row = yield* authSessions
         .getById({ sessionId: claims.sid })

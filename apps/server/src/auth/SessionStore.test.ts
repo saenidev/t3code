@@ -518,6 +518,60 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     }).pipe(Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
+  it.effect("holds a non-renewable token to its session row's deadline, not its own", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const pairedBeforePersistence = {
+        method: "bearer-access-token",
+        subject: "one-time-token",
+        ttl: Duration.days(30),
+      } as const;
+      const kept = yield* sessions.issue(pairedBeforePersistence);
+      const revoked = yield* sessions.issue(pairedBeforePersistence);
+      const untouched = yield* sessions.issue(pairedBeforePersistence);
+      const deadline = DateTime.toUtc(DateTime.add(kept.expiresAt, { days: 10 }));
+      for (const session of [kept, revoked]) {
+        yield* sessions.extend(session.sessionId, deadline, Duration.days(1));
+      }
+      yield* sessions.revoke(revoked.sessionId);
+      const refusal = (session: SessionStore.IssuedSession) =>
+        sessions.verify(session.token).pipe(
+          Effect.flip,
+          Effect.map((error) => error._tag),
+        );
+
+      yield* TestClock.adjust(Duration.days(31));
+      const verified = yield* sessions.verify(kept.token);
+      expect(verified.sessionId).toBe(kept.sessionId);
+      expect(verified.expiresAt?.epochMilliseconds).toBe(deadline.epochMilliseconds);
+      expect(yield* refusal(revoked)).toBe("SessionTokenRevokedError");
+      expect(yield* refusal(untouched)).toBe("SessionTokenExpiredError");
+
+      yield* TestClock.setTime(deadline.epochMilliseconds);
+      expect(yield* refusal(kept)).toBe("SessionTokenExpiredError");
+    }).pipe(Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
+  );
+
+  it.effect("holds a renewable token to its own short expiry while its session lives on", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const renewable = { ttl: Duration.hours(1), renewalWindow: Duration.days(36500) };
+      const paired = yield* sessions.issue({ ...relaySessionInput, ...renewable });
+      yield* TestClock.adjust(Duration.hours(2));
+      expect((yield* Effect.flip(sessions.verify(paired.token)))._tag).toBe(
+        "SessionTokenExpiredError",
+      );
+      const renewed = yield* sessions.renew(paired.token, {
+        proofKeyThumbprint: relaySessionInput.proofKeyThumbprint,
+        consumeProof: Effect.void,
+        ...renewable,
+      });
+      expect((yield* sessions.verify(renewed.token)).expiresAt?.epochMilliseconds).toBe(
+        renewed.expiresAt.epochMilliseconds,
+      );
+    }).pipe(Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
+  );
+
   it.effect("lists active sessions, tracks connectivity, and revokes other sessions", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;
