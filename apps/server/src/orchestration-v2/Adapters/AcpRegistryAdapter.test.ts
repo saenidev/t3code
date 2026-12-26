@@ -458,8 +458,57 @@ describe("AcpRegistryAdapter", () => {
             e.turnItem.id === item.id &&
             e.turnItem.status === (end === "stop" ? "interrupted" : end),
         );
-        if (end !== "stop") assert.include(JSON.stringify(settled), "Frame 2");
+        if (end !== "stop") {
+          assert.include(JSON.stringify(settled), "Frame 2");
+          yield* emit(reg.controller(), progress("in_progress", "Frame 3"));
+          yield* reg.awaitMarker("late after the reply");
+          assert.notInclude(JSON.stringify(reg.harness.events()), "Frame 3");
+        }
         assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+        assert.isEmpty(reg.offers);
+      }).pipe(Effect.provide(layerTest)),
+  );
+  it.effect.each(["rpc error", "refusal"] as const)(
+    "ignores a Unii command that ended before its turn failed (%s)",
+    (failure) =>
+      Effect.gen(function* () {
+        const AcpErrors = yield* Effect.promise(() => import("effect-acp/errors"));
+        const id = "unii-background:build";
+        const progress = (status: string, text: string) =>
+          u.tool(id, { status, content: [{ type: "content", content: { type: "text", text } }] });
+        const reg = yield* openRegistryHarness({
+          settings: unii,
+          runtime: {
+            initializeResult: defaultAcpInitializeResult(),
+            onPrompt: (_p, _o, ctrl) =>
+              Effect.gen(function* () {
+                yield* emit(
+                  ctrl,
+                  u.toolCall(id, {
+                    kind: "execute",
+                    title: "Build",
+                    status: "in_progress",
+                    rawInput: { command: "make" },
+                  }),
+                  progress("completed", "Step 1"),
+                );
+                if (failure === "refusal") return { stopReason: "refusal" as const };
+                return yield* AcpErrors.AcpRequestError.internalError("model failed");
+              }),
+          },
+        });
+        const { terminal } = yield* reg.thread.turn("build");
+        assert.equal(terminal.status, "failed");
+        assert.notProperty(terminal, "childTurnsContinue");
+        yield* emit(
+          reg.controller(),
+          progress("in_progress", "Step 2"),
+          progress("completed", "Step 3"),
+        );
+        yield* reg.awaitMarker("late after the failure");
+        assert.notMatch(JSON.stringify(reg.harness.events()), /Step [23]/);
+        assert.isFalse(yield* reg.harness.session.hasPendingBackgroundWork!);
+        assert.isEmpty(reg.offers);
       }).pipe(Effect.provide(layerTest)),
   );
   it.effect.each([

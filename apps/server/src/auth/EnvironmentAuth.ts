@@ -101,6 +101,9 @@ const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
 // Keep renewable DPoP sessions persistent so idle paired devices stay paired; revocation is still enforced.
 const RENEWABLE_SESSION_WINDOW = Duration.days(36500);
+// Tokens issued on request, such as `t3 auth session issue`, are no paired device. They still
+// expire unless the caller sets a lifetime.
+const ISSUED_SESSION_TTL = Duration.days(30);
 const PAIRING_LINK_SUBJECT = "one-time-token";
 
 export interface McpClientSession {
@@ -1456,7 +1459,7 @@ export const make = Effect.gen(function* () {
           ...(input?.label ? { label: input.label } : {}),
           deviceType: "bot",
         },
-        ...(input?.ttl ? { ttl: input.ttl } : {}),
+        ttl: input?.ttl ?? ISSUED_SESSION_TTL,
       })
       .pipe(
         Effect.map(

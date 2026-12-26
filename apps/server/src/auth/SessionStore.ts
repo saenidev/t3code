@@ -493,7 +493,7 @@ export class SessionStore extends Context.Service<
 >()("t3/auth/SessionStore") {}
 
 const SIGNING_SECRET_NAME = "server-signing-key";
-// Paired device sessions persist until explicitly revoked.
+// Paired device sessions, including a desktop paired over SSH, persist until explicitly revoked.
 const DEFAULT_SESSION_TTL = Duration.days(36500);
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
 

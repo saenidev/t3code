@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/auth";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -351,6 +352,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           requestMetadata,
           { proofKeyThumbprint: key.thumbprint },
         );
+        expect(connected.expires_in).toBe(60 * 60);
         const nonRenewableConnect = yield* refused(connected.access_token, key.thumbprint);
         expect(nonRenewableConnect._tag).toBe("ServerAuthInvalidCredentialError");
         expect(nonRenewableConnect).not.toHaveProperty("credentialFailureReason");
@@ -372,6 +374,46 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(
           yield* serverAuth
             .authenticateHttpRequest(makeBearerRequest(bearer.access_token))
+            .pipe(Effect.flip),
+        ).toMatchObject({
+          _tag: "ServerAuthInvalidCredentialError",
+          credentialFailureReason: "session_expired",
+        });
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
+    it.effect("keeps idle paired devices signed in, while issued tokens expire", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const bearerPairing = yield* serverAuth.issuePairingCredential();
+        const bearer = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+          bearerPairing.credential,
+          undefined,
+          requestMetadata,
+        );
+        const browserPairing = yield* serverAuth.issuePairingCredential();
+        const browser = yield* serverAuth.createBrowserSession(
+          browserPairing.credential,
+          requestMetadata,
+        );
+        const issued = yield* serverAuth.issueSession();
+        const longer = yield* serverAuth.issueSession({ ttl: Duration.days(60) });
+
+        yield* TestClock.adjust("31 days");
+        const paired = yield* serverAuth.authenticateHttpRequest(
+          makeBearerRequest(bearer.access_token),
+        );
+        expect(paired.subject).toBe("one-time-token");
+        const visited = yield* serverAuth.authenticateHttpRequest(
+          makeCookieRequest(sessions.cookieName, browser.sessionToken),
+        );
+        expect(visited.subject).toBe("one-time-token");
+        const kept = yield* serverAuth.authenticateHttpRequest(makeBearerRequest(longer.token));
+        expect(kept.sessionId).toBe(longer.sessionId);
+        expect(
+          yield* serverAuth
+            .authenticateHttpRequest(makeBearerRequest(issued.token))
             .pipe(Effect.flip),
         ).toMatchObject({
           _tag: "ServerAuthInvalidCredentialError",

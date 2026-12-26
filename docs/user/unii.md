@@ -9,7 +9,7 @@
 3. In **Settings → Providers → Add provider → Show more → Local ACP command**, paste the printed path without arguments. Name the provider **Unii**. Keep the executable name `uniichat-acp` so this fork recognizes it.
 4. Choose **Unii** and a model in the composer. Send `/unii status` to check the account and `/unii harness status` to check the current mode. From a phone, [connect to the same server](./remote-access.md).
 
-Devices you pair with this fork stay signed in until you revoke them in **Settings → Sharing & access**. The 30-day limit in the remote access guide applies to official builds.
+Devices you pair with this fork stay signed in until you revoke them in **Settings → Sharing & access**. The 30-day limit in the remote access guide applies to official builds. Tokens from `t3 auth session issue` still expire after 30 days unless you pass `--ttl`.
 
 ## Choose where tools run
 
